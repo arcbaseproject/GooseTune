@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+scripts/build
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+make DESTDIR="$stage" install
+install -Dm644 LICENSE "$stage/usr/share/licenses/goosetune/LICENSE"
+cd build
+xbps-create -q -A "$(xbps-uhelper arch)" -n goosetune-0.1.0_1 -s 'Linux performance monitoring and reversible tuning' -D 'libX11>=0 pango>=0 cairo>=0 glib>=0 harfbuzz>=0 python3>=0 polkit>=0' -l MIT "$stage"

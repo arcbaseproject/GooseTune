@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+if [ ! -x build/goosetune ]; then scripts/build; fi
+exec build/goosetune "$@"

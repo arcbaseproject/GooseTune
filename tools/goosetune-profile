@@ -1,0 +1,136 @@
+#!/usr/bin/python3 -I
+"""Manage unprivileged GooseTune governor profiles."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+BUILTINS = {"Power Saver": "powersave", "Balanced": "schedutil",
+            "Performance": "performance", "Gaming": "performance"}
+VALUES = ("powersave", "performance", "schedutil", "ondemand", "conservative")
+
+def validate(profile):
+    if not isinstance(profile, dict) or set(profile) != {"name", "governor"}:
+        raise ValueError("Expected a name and governor")
+    if not isinstance(profile["name"], str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _-]{0,47}", profile["name"]):
+        raise ValueError("Use a profile name of 1–48 letters, digits, spaces, dashes or underscores")
+    if profile["governor"] not in VALUES:
+        raise ValueError("Unsupported governor")
+    return profile
+
+def directory():
+    xdg = os.environ.get("XDG_CONFIG_HOME", "")
+    base = Path(xdg) if os.path.isabs(xdg) else Path.home() / ".config"
+    path = base / "goosetune/profiles"
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return path
+
+def get(name):
+    if name in BUILTINS:
+        return {"name": name, "governor": BUILTINS[name]}
+    validate({"name": name, "governor": "powersave"})
+    with (directory() / (name + ".json")).open() as f:
+        profile = validate(json.loads(f.read(4097)))
+    if profile["name"] != name:
+        raise ValueError("Profile name differs from filename")
+    return profile
+
+def store(profile, edit=False):
+    validate(profile)
+    name = profile["name"]
+    if name in BUILTINS:
+        raise ValueError("Duplicate a built-in profile before editing")
+    dest = directory() / (name + ".json")
+    if edit and not dest.is_file():
+        raise ValueError("Profile does not exist")
+    with tempfile.NamedTemporaryFile(mode="w", dir=dest.parent, delete=False) as f:
+        json.dump(profile, f)
+        f.write("\n")
+        f.flush()
+        os.fsync(f.fileno())
+    try:
+        if edit:
+            os.replace(f.name, dest)
+        else:
+            os.link(f.name, dest)
+    finally:
+        Path(f.name).unlink(missing_ok=True)
+
+def preview(profile, cpus):
+    changes = []
+    for p in sorted(cpus.glob("policy[0-9]*")):
+        if not re.fullmatch(r"policy[0-9]+", p.name):
+            continue
+        desired = profile["governor"]
+        old = (p / "scaling_governor").read_text().strip()
+        supported = (p / "scaling_available_governors").read_text().split()
+        print(f"{p.name}/scaling_governor: {old} -> {desired}" if desired in supported else f"{p.name}: unsupported; skipped")
+        if desired in supported and old != desired:
+            changes.append(p.name)
+    return changes
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="action", required=True)
+    commands.add_parser("list")
+    commands.add_parser("restore-policy").add_argument("policy")
+    for action in ("create", "edit"):
+        cmd = commands.add_parser(action)
+        cmd.add_argument("name")
+        cmd.add_argument("governor", choices=VALUES)
+    cmd = commands.add_parser("duplicate")
+    cmd.add_argument("name")
+    cmd.add_argument("new_name")
+    cmd = commands.add_parser("import")
+    cmd.add_argument("file", type=Path)
+    for action in ("export", "preview", "apply"):
+        cmd = commands.add_parser(action)
+        cmd.add_argument("name")
+        if action == "export":
+            cmd.add_argument("file", type=Path)
+    args = parser.parse_args()
+    if os.geteuid() == 0:
+        parser.exit(1, "Run profile management as a regular user\n")
+    if args.action == "restore-policy":
+        if not re.fullmatch(r"policy[0-9]+", args.policy):
+            raise ValueError("Invalid CPU policy")
+        if input(f"Restore last governor change for {args.policy}? [y/N] ").lower() == "y":
+            subprocess.run(["/usr/bin/pkexec", "/usr/libexec/goosetune-helper", "restore-policy", args.policy], check=True)
+    elif args.action == "list":
+        for name in [*BUILTINS, *(p.stem for p in sorted(directory().glob("*.json")))]:
+            print(name, get(name)["governor"], sep="\t")
+    elif args.action in ("create", "edit"):
+        store(dict(name=args.name, governor=args.governor), args.action == "edit")
+    elif args.action == "import":
+        with args.file.open() as f:
+            raw = f.read(4097)
+        if len(raw) > 4096:
+            raise ValueError("Profile exceeds 4096 characters")
+        store(validate(json.loads(raw)))
+    else:
+        profile = get(args.name)
+        if args.action == "duplicate":
+            store(dict(profile, name=args.new_name))
+        elif args.action == "export":
+            with args.file.open("x") as f:
+                json.dump(profile, f, indent=2)
+                f.write("\n")
+        else:
+            changes = preview(profile, Path("/sys/devices/system/cpu/cpufreq"))
+            if args.action == "apply" and (Path("/etc/NIXOS").exists() or Path("/run/current-system/nixos-version").exists()):
+                print(f'powerManagement.cpuFreqGovernor = "{profile["governor"]}";')
+                return
+            if not changes:
+                print("No supported changes")
+            elif args.action == "apply" and input("Apply these temporary governor changes? [y/N] ").lower() == "y":
+                subprocess.run(["/usr/bin/pkexec", "/usr/libexec/goosetune-helper", profile["governor"]], check=True)
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, EOFError, subprocess.CalledProcessError) as error:
+        sys.exit(str(error))

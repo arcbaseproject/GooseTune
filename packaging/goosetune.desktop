@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=GooseTune
+Comment=Inspect Linux performance and manage CPU governors
+Exec=goosetune
+Icon=goosetune
+Terminal=false
+Categories=System;Monitor;

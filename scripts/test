@@ -1,0 +1,30 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+scripts/build
+python3 tests/transactions.py
+cp src/state.goose src/operations.goose src/dashboard.goose src/window.goose build/
+sed '/^fn main()/,$d' src/main.goose > build/ui_test.goose
+cat tests/ui.goose >> build/ui_test.goose
+export GOOSE_HOME="${GOOSE_HOME:-$PWD/build/cache}"
+goose build build/ui_test.goose --offline -o build/ui-test
+build/ui-test
+cc -std=gnu11 -Wall -Wextra tests/preferences.c -o build/test-preferences
+prefs=$(mktemp -d)
+trap 'rm -rf "$prefs"' EXIT
+XDG_CONFIG_HOME="$prefs" build/test-preferences
+cc -std=gnu11 -Wall -Wextra tests/metrics.c -lm -o build/test-metrics
+build/test-metrics
+python3 tests/profiles.py
+python3 tests/kernel.py
+python3 tests/devices.py
+cc -std=gnu11 -pthread -O2 tests/benchmark.c native/preferences.c -o build/test-benchmark
+XDG_STATE_HOME="$prefs" build/test-benchmark
+mkdir -p "$prefs/settings"
+XDG_CONFIG_HOME="$prefs/settings" tools/goosetune-settings export "$prefs/settings.json"
+XDG_CONFIG_HOME="$prefs/settings" tools/goosetune-settings import "$prefs/settings.json"
+cc -O2 "${MYGOOSE_DIR:-$HOME/mygoose}/apps/monitor/tests.c" -lm -o build/test-monitor
+build/test-monitor
+cc -O2 -Inative tests/commands.c -o build/test-commands
+XDG_CONFIG_HOME="$prefs" build/test-commands
+if command -v desktop-file-validate >/dev/null; then desktop-file-validate packaging/goosetune.desktop; fi

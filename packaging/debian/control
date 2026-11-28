@@ -1,0 +1,12 @@
+Source: goosetune
+Section: utils
+Priority: optional
+Maintainer: GooseTune contributors <maintainers@localhost.invalid>
+Build-Depends: debhelper-compat (= 13), cmake, pkg-config, libx11-dev, libpango1.0-dev, libcairo2-dev
+Standards-Version: 4.6.2
+
+Package: goosetune
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}, python3, pkexec
+Description: native Linux performance monitoring and CPU governor control
+ Inspect CPU, memory, storage and network activity from a MyGoose desktop.

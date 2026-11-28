@@ -1,0 +1,66 @@
+#!/usr/bin/python3 -I
+"""Export or restore GooseTune display preferences using a versioned JSON file."""
+import argparse
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+
+FIELDS = ("collapsed_sidebar", "slow_refresh", "light", "fahrenheit", "blue_accent",
+          "system_theme", "quiet_notifications", "diagnostic_logging")
+
+def decode(text):
+    if len(text) == 2 and text[0] in "01234567" and text[1] == "\n":
+        return int(text[0])
+    if text.startswith("v2 ") and text.endswith("\n") and text[3:-1].isascii() and text[3:-1].isdecimal():
+        bits = int(text[3:-1])
+        if 0 <= bits <= 255:
+            return bits
+    raise ValueError("Invalid saved preferences")
+
+def encode(doc):
+    if not isinstance(doc, dict) or set(doc) != {"version", *FIELDS} or type(doc["version"]) is not int or doc["version"] != 1:
+        raise ValueError("Unsupported settings document")
+    if not all(type(doc[key]) is bool for key in FIELDS):
+        raise ValueError("Expected Boolean preferences")
+    return sum((1 << i) for i, key in enumerate(FIELDS) if doc[key])
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("action", choices=["import", "export"])
+    cli.add_argument("file", type=Path)
+    args = cli.parse_args()
+    if not os.getuid() or not os.geteuid():
+        raise ValueError("Run as an unprivileged user")
+    xdg = os.getenv("XDG_CONFIG_HOME", "")
+    base = Path(xdg) if os.path.isabs(xdg) else Path.home() / ".config"
+    directory = base / "goosetune"
+    if directory.is_symlink():
+        raise ValueError("Refusing symlinked settings directory")
+    path = directory / "preferences"
+    if args.action == "export":
+        bits = decode(path.read_text()) if path.exists() else 0
+        data = {key: bool(bits & (1 << i)) for i, key in enumerate(FIELDS)}
+        with open(args.file, "x", opener=lambda p, f: os.open(p, f, 0o600)) as out:
+            json.dump(dict(version=1, **data), out, indent=2)
+            out.write("\n")
+    else:
+        with args.file.open() as f:
+            text = f.read(4097)
+        if len(text) > 4096:
+            raise ValueError("Settings document too large")
+        bits = encode(json.loads(text))
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="w", dir=directory, delete=False) as out:
+            out.write(f"v2 {bits}\n")
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(out.name, path)
+        print("Preferences imported. Restart GooseTune to load them.")
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, OSError) as error:
+        sys.exit(str(error))

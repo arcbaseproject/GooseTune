@@ -1,0 +1,178 @@
+#!/usr/bin/python3 -I
+"""Authorized CPU governor transactions. Only root-owned, fixed paths are used."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import tempfile
+import time
+import runpy
+devices = runpy.run_path(str(Path(__file__).resolve().with_name("goosetune_devices.py")))
+kernel = runpy.run_path(str(Path(__file__).resolve().with_name("goosetune_kernel.py")))
+
+POLICIES = Path("/sys/devices/system/cpu/cpufreq")
+STATE = Path("/var/lib/goosetune")
+MODES = ("powersave", "performance", "schedutil", "ondemand", "conservative", "restore")
+
+def save(state, history):
+    with tempfile.NamedTemporaryFile(mode="w", dir=state, delete=False) as out:
+        json.dump(history, out)
+        out.flush()
+        os.fsync(out.fileno())
+    os.replace(out.name, state / "history.json")
+    fd = os.open(state, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+def read(path):
+    return path.read_text().strip()
+
+def write(path, value):
+    with open(path, "w", opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW)) as stream:
+        stream.write(value)
+    if read(path) != value:
+        raise ValueError("Governor verification failed")
+
+def restore(entry, policies):
+    for name, old in reversed(list(entry["before"].items())):
+        if not re.fullmatch(r"policy[0-9]+", name):
+            raise ValueError("Invalid policy in history")
+        folder = policies / name
+        current = read(folder / "scaling_governor")
+        if current == old:
+            continue
+        if current != entry["target"] or old not in read(folder / "scaling_available_governors").split():
+            raise ValueError("Governor changed externally or original governor unavailable")
+        write(folder / "scaling_governor", old)
+
+def transaction(mode, policies, state, only_policy=None):
+    if mode not in MODES:
+        raise ValueError("Unsupported operation")
+    journal = state / "history.json"
+    history = json.loads(journal.read_text()) if journal.exists() else []
+    if mode == "restore":
+        boot = read(Path("/proc/sys/kernel/random/boot_id"))
+        entry = next((row for row in reversed(history) if row["boot"] == boot
+                      and row["status"] in ("pending", "applied")
+                      and (not only_policy or (only_policy in row["before"]
+                           and only_policy not in row.get("restored_policies", [])))), None)
+        if entry is None:
+            raise ValueError("No matching governor transaction to restore this boot")
+        remaining = {name: value for name, value in entry["before"].items()
+                     if name not in entry.get("restored_policies", [])}
+        if only_policy:
+            remaining = {only_policy: remaining[only_policy]}
+        restore(dict(entry, before=remaining), policies)
+        entry.setdefault("restored_policies", []).extend(remaining)
+        if len(entry["restored_policies"]) == len(entry["before"]):
+            entry["status"] = "restored"
+        save(state, history)
+        return
+    boot = read(Path("/proc/sys/kernel/random/boot_id"))
+    if any(e["status"] == "pending" and e["boot"] == boot for e in history):
+        raise ValueError("Restore interrupted transaction first")
+    before = {}
+    for folder in sorted(policies.glob("policy*")):
+        if re.fullmatch(r"policy[0-9]+", folder.name) and mode in read(folder / "scaling_available_governors").split():
+            old = read(folder / "scaling_governor")
+            if old != mode:
+                before[folder.name] = old
+    if not before:
+        raise ValueError("No supported policy needs this change")
+    entry = dict(time=time.time(), boot=boot, before=before, target=mode, status="pending")
+    history.append(entry)
+    save(state, history)
+    try:
+        for name, expected in before.items():
+            if read(policies / name / "scaling_governor") != expected:
+                raise ValueError("Governor changed after snapshot")
+            write(policies / name / "scaling_governor", mode)
+    except Exception:
+        restore(entry, policies)
+        entry["status"] = "rolled back"
+        save(state, history)
+        raise
+    entry["status"] = "applied"
+    save(state, history)
+
+def main():
+    args = sys.argv[1:]
+    single_policy = len(args) == 2 and args[0] == "restore-policy" and re.fullmatch(r"policy[0-9]+", args[1])
+    governor = len(args) == 1 and args[0] in MODES
+    tuning = len(args) == 4 and args[0] == "sysctl" and args[3] in ("temporary", "persistent")
+    undo_kernel = args == ["restore-sysctl"]
+    device = len(args) == 4 and args[0] == "device"
+    undo_device = args == ["restore-device"]
+    history = args == ["history"]
+    if os.geteuid() or not (governor or tuning or undo_kernel or device or undo_device or history or single_policy):
+        sys.exit("Requires authorization and one supported operation")
+    if Path("/run/current-system/nixos-version").exists() or Path("/etc/NIXOS").exists():
+        sys.exit("Use powerManagement.cpuFreqGovernor in your NixOS configuration")
+    os.umask(0o077)
+    STATE.mkdir(mode=0o700, exist_ok=True)
+    info = STATE.lstat()
+    import stat
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
+        sys.exit("Unsafe history directory")
+    with open(STATE / "lock", "a", opener=lambda p, f: os.open(p, f | os.O_NOFOLLOW, 0o600)) as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if history:
+            data = {}
+            for name, folder in (("governors", STATE), ("kernel", STATE / "kernel"), ("devices", STATE / "devices")):
+                journal = folder / "history.json"
+                data[name] = json.loads(journal.read_text()) if journal.exists() else []
+            print(json.dumps(data, indent=2))
+            return
+        if single_policy:
+            transaction("restore", POLICIES, STATE, args[1])
+            return
+        if governor:
+            transaction(args[0], POLICIES, STATE)
+            return
+        state = STATE / ("devices" if device or undo_device else "kernel")
+        state.mkdir(mode=0o700, exist_ok=True)
+        file = state / "history.json"
+        rows = json.loads(file.read_text()) if file.exists() else []
+        proc, conf = Path("/proc/sys"), Path("/etc/sysctl.d")
+        def commit():
+            if rows:
+                rows[-1].setdefault("time", time.time())
+                rows[-1].setdefault("boot", read(Path("/proc/sys/kernel/random/boot_id")))
+            save(state, rows)
+        if device or undo_device:
+            boot = read(Path("/proc/sys/kernel/random/boot_id"))
+            if undo_device:
+                entry = next((e for e in reversed(rows) if e["boot"] == boot and e["status"] in ("applied", "pending")), None)
+                if not entry:
+                    raise ValueError("No device transaction to restore this boot")
+                devices["set_value"](Path("/"), entry["kind"], entry["device"], entry["target"], entry["before"])
+                entry["status"] = "restored"
+                commit()
+            else:
+                if any(r["status"] == "pending" and r["boot"] == boot for r in rows):
+                    raise ValueError("Restore interrupted transaction first")
+                devices["apply"](Path("/"), args[1:], rows, commit, boot)
+            return
+        if undo_kernel:
+            entry = next((e for e in reversed(rows) if e["status"] in ("applied", "pending") and (e["persistent"] or e["boot"] == read(Path("/proc/sys/kernel/random/boot_id")))), None)
+            if not entry:
+                raise ValueError("No sysctl transaction to restore")
+            if not entry["persistent"] and entry["boot"] != read(Path("/proc/sys/kernel/random/boot_id")):
+                raise ValueError("Temporary setting belongs to a previous boot")
+            kernel["restore"](entry, proc, conf, write)
+            entry["status"] = "restored"
+            commit()
+        else:
+            if any(r["status"] == "pending" for r in rows):
+                raise ValueError("Restore interrupted sysctl transaction first")
+            kernel["apply"](args[1], args[2], args[3] == "persistent", proc, conf, rows, commit, write)
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError) as error:
+        sys.exit(str(error))

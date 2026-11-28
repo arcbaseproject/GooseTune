@@ -1,0 +1,77 @@
+#!/usr/bin/python3 -I
+"""On-demand optional provider queries. Each command runs as the current user."""
+import argparse
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+
+def run(name, args, timeout=15):
+    binary = shutil.which(name)
+    if not binary:
+        raise ValueError(f"{name} is unavailable")
+    subprocess.run([binary, *args], timeout=timeout, check=True)
+
+def main():
+    if not os.getuid() or not os.geteuid():
+        raise ValueError("Run diagnostics as an unprivileged user")
+    cli = argparse.ArgumentParser(description=__doc__)
+    cmds = cli.add_subparsers(dest="action", required=True)
+    for name in ("providers", "startup", "trim", "connections", "filesystems", "gamemode", "graphics"):
+        cmds.add_parser(name)
+    cmds.add_parser("latency").add_argument("host")
+    cmds.add_parser("health").add_argument("device")
+    game = cmds.add_parser("play")
+    game.add_argument("--nice", type=int, choices=range(20), default=0, help="Additional nice value for the launched game")
+    game.add_argument("command", nargs=argparse.REMAINDER)
+    args = cli.parse_args()
+    if args.action == "providers":
+        for binary in ("pkexec", "systemctl", "rc-status", "gamemoderun", "gamemoded", "smartctl", "nvidia-smi", "ping", "ss", "findmnt"):
+            print(f"{binary}: {shutil.which(binary) or 'unavailable'}")
+    elif args.action == "startup":
+        if Path("/run/systemd/system").exists():
+            run("systemd-analyze", ["--no-pager", "blame"])
+        elif shutil.which("rc-update"):
+            run("rc-update", ["show", "-v"])
+        else:
+            raise ValueError("No supported startup analysis provider")
+    elif args.action == "trim":
+        run("lsblk", ["-D", "-o", "NAME,DISC-GRAN,DISC-MAX"])
+        if Path("/run/systemd/system").exists():
+            run("systemctl", ["--no-pager", "list-timers", "--all", "fstrim.timer"])
+    elif args.action == "health":
+        if not re.fullmatch(r"[a-zA-Z0-9_-]+", args.device) or not (Path("/sys/block") / args.device / "device").exists():
+            raise ValueError("Select a physical block device name from /sys/block")
+        run("smartctl", ["-H", "/dev/" + args.device])
+    elif args.action == "latency":
+        if not re.fullmatch(r"[a-zA-Z0-9:][a-zA-Z0-9.:%_-]{0,252}", args.host):
+            raise ValueError("Invalid host")
+        run("ping", ["-n", "-c", "4", "-W", "2", "--", args.host])
+    elif args.action == "connections":
+        run("ss", ["-s"])
+    elif args.action == "filesystems":
+        run("findmnt", ["-o", "TARGET,SOURCE,FSTYPE,SIZE,USED,AVAIL,USE%"])
+    elif args.action == "graphics":
+        run("nvidia-smi", ["--query-gpu=name,driver_version,utilization.gpu,memory.used,temperature.gpu,clocks.gr,power.draw", "--format=csv"])
+    elif args.action == "gamemode":
+        run("gamemoded", ["-s"])
+    elif args.action == "play":
+        command = args.command
+        if command[:1] == ["--"]:
+            command = command[1:]
+        if not command:
+            raise ValueError("Supply a game executable and its arguments")
+        binary = shutil.which("gamemoderun")
+        if not binary:
+            raise ValueError("gamemoderun is unavailable")
+        if args.nice:
+            os.nice(args.nice)
+        os.execv(binary, [binary, *command])
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        sys.exit(str(error))

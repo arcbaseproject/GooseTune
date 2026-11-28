@@ -1,0 +1,67 @@
+#!/usr/bin/python3 -I
+"""Inspect, apply and restore hardware-specific settings."""
+import argparse
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+
+HELPER = "/usr/libexec/goosetune-helper"
+MODULE = Path(__file__).resolve().parents[1] / "helper/goosetune_devices.py"
+if not MODULE.is_file():
+    MODULE = Path(__file__).resolve().with_name("goosetune_devices.py")
+if not MODULE.is_file():
+    MODULE = Path(HELPER).with_name("goosetune_devices.py")
+api = runpy.run_path(str(MODULE))
+TRADEOFF = {
+    "epp": "Higher energy savings can increase response latency.",
+    "scheduler": "I/O throughput, fairness and tail latency vary with the device and workload.",
+    "thp": "Large pages can reduce translation overhead. Compaction can introduce stalls.",
+    "congestion": "The selected algorithm affects new TCP connections. Results depend on path and workload.",
+}
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    cmds = cli.add_subparsers(dest="action", required=True)
+    for action in ("inspect", "apply"):
+        cmd = cmds.add_parser(action)
+        cmd.add_argument("setting", choices=TRADEOFF)
+        cmd.add_argument("device", help="cpufreq policy, block device name, or system")
+        if action == "apply":
+            cmd.add_argument("value")
+    cmds.add_parser("restore")
+    cmds.add_parser("history")
+    cmds.add_parser("backup").add_argument("new_file", type=Path)
+    args = cli.parse_args()
+    if not os.getuid() or not os.geteuid():
+        raise ValueError("Run as an unprivileged user")
+    if args.action in ("history", "backup"):
+        data = subprocess.check_output(["/usr/bin/pkexec", HELPER, "history"])
+        json.loads(data)
+        if args.action == "backup":
+            with open(args.new_file, "xb", opener=lambda p, f: os.open(p, f, 0o600)) as out:
+                out.write(data)
+        else:
+            sys.stdout.buffer.write(data)
+        return
+    if args.action == "restore":
+        cmd = ["restore-device"]
+    else:
+        path, current, values = api["inspect"](Path("/"), args.setting, args.device)
+        print(f"{path}\nCurrent: {current}\nAvailable: {' '.join(values)}\n{TRADEOFF[args.setting]}")
+        if args.action == "inspect":
+            return
+        if args.value not in values or args.value == current:
+            raise ValueError("No supported change")
+        print(f"Temporary change: {current} -> {args.value}")
+        cmd = ["device", args.setting, args.device, args.value]
+    if input("Proceed with this device change? [y/N] ").lower() == "y":
+        subprocess.run(["/usr/bin/pkexec", HELPER, *cmd], check=True)
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, EOFError, subprocess.SubprocessError) as error:
+        sys.exit(str(error))

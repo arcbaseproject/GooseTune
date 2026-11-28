@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+scripts/dist
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+tar xf build/goosetune-0.1.0.tar.gz -C "$stage"
+cd "$stage/goosetune-0.1.0"
+export MYGOOSE_DIR="$PWD/vendor/mygoose"
+make test
+make DESTDIR="$stage/installed" install
+MYGOOSE_DUMP="$stage/overview.ppm" "$stage/installed/usr/bin/goosetune"
+test -s "$stage/overview.ppm"
+make DESTDIR="$stage/installed" uninstall
+test ! -e "$stage/installed/usr/bin/goosetune"
