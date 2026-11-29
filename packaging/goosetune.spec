@@ -4,14 +4,14 @@ Release: 1%{?dist}
 Summary: Linux performance monitoring and governor control
 License: MIT
 Source0: %{name}-%{version}.tar.gz
-BuildRequires: gcc, make, cmake, pkgconf-pkg-config, libX11-devel, pango-devel, cairo-devel
-Requires: python3, polkit
+BuildRequires: gcc, make, cargo, rust >= 1.88, pkgconf-pkg-config, libxcb-devel, libxkbcommon-x11-devel, freetype-devel, fontconfig-devel, wayland-devel, vulkan-loader-devel
+Requires: python3, polkit, vulkan-loader
 %description
-A native Goose and MyGoose system performance desktop.
+A native Rust and GPUI system performance desktop.
 %prep
 %autosetup
 %build
-MYGOOSE_DIR=$PWD/vendor/mygoose make
+make
 %install
 make DESTDIR=%{buildroot} install
 %files

@@ -1,0 +1,14 @@
+[package]
+name = "goosetune"
+version = "0.1.0"
+edition = "2024"
+license-file = "../LICENSE"
+
+[dependencies]
+gpui = "0.2.2"
+# shortcut: libc 0.2.190 dropped ENOATTR, which xattr 0.2 (via gpui_http_client) needs; lift once gpui updates.
+libc = ">=0.2.189, <0.2.190"
+unicode-segmentation = "1.13"
+
+[profile.release]
+debug = false

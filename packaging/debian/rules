@@ -1,5 +1,5 @@
 #!/usr/bin/make -f
-export MYGOOSE_DIR=$(CURDIR)/vendor/mygoose
+export CARGO_HOME=$(CURDIR)/debian/cargo-home
 %:
 	dh $@
 override_dh_auto_install:

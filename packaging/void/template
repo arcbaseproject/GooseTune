@@ -3,9 +3,9 @@ pkgname=goosetune
 version=0.1.0
 revision=1
 build_style=gnu-makefile
-hostmakedepends="cmake pkg-config"
-makedepends="libX11-devel cairo-devel pango-devel"
-depends="python3 polkit"
+hostmakedepends="cargo pkg-config"
+makedepends="libxcb-devel libxkbcommon-devel freetype-devel fontconfig-devel wayland-devel vulkan-loader-devel"
+depends="python3 polkit vulkan-loader"
 short_desc="Native Linux performance monitor and CPU governor controls"
 maintainer="GooseTune contributors <maintainers@localhost.invalid>"
 license="MIT"
@@ -13,7 +13,7 @@ do_extract() {
 	tar -xf "$XBPS_SRCDISTDIR/$pkgname-$version/$pkgname-$version.tar.gz" -C "$XBPS_BUILDDIR"
 }
 do_build() {
-	MYGOOSE_DIR="$wrksrc/vendor/mygoose" make
+	make
 }
 do_install() {
 	make DESTDIR="$DESTDIR" install
