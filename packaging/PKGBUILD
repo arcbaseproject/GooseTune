@@ -4,9 +4,9 @@ pkgrel=1
 pkgdesc='Native Linux performance monitoring and governor controls'
 arch=(x86_64)
 license=(MIT)
-depends=(libx11 pango cairo python polkit)
-makedepends=(cmake pkgconf)
+depends=(libxcb libxkbcommon-x11 freetype2 fontconfig wayland vulkan-icd-loader python polkit)
+makedepends=(cargo pkgconf)
 source=("goosetune-$pkgver.tar.gz")
 sha256sums=('SKIP')
-build() { cd "$pkgname-$pkgver"; MYGOOSE_DIR="$PWD/vendor/mygoose" make; }
+build() { cd "$pkgname-$pkgver"; make; }
 package() { cd "$pkgname-$pkgver"; make DESTDIR="$pkgdir" install; install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"; }

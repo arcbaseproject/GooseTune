@@ -1,14 +1,14 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
-: "${MYGOOSE_DIR:=$HOME/mygoose}"
-revision=1a2e0c858ce6e5634b6f2c33733d134f00ebd00a
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 dir="$stage/goosetune-0.1.0"
-mkdir -p "$dir/vendor/mygoose" build
-cp -R goosetune main.goose src native helper tools flake.nix assets tests scripts packaging LICENSE Makefile README.md "$dir"
-git -C "$MYGOOSE_DIR" archive -o "$stage/mygoose.tar" "$revision"
-tar xf "$stage/mygoose.tar" -C "$dir/vendor/mygoose"
+mkdir -p "$dir/app/.cargo" build
+cp -R goosetune helper tools flake.nix assets tests scripts packaging LICENSE Makefile README.md "$dir"
+cp -R app/Cargo.toml app/Cargo.lock app/src "$dir/app"
+# Vendor every crate so distribution builders can compile without network access.
+cargo vendor --locked --manifest-path app/Cargo.toml "$dir/app/vendor" > "$dir/app/.cargo/config.toml"
+sed -i "s|$dir/app/vendor|vendor|" "$dir/app/.cargo/config.toml"
 cp -R packaging/debian "$dir/debian"
 tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -czf build/goosetune-0.1.0.tar.gz -C "$stage" goosetune-0.1.0

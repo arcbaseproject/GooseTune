@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Measure a hidden X11 dashboard and its sampler during ten idle seconds."""
+"""Measure the dashboard and its sampler thread during ten idle seconds."""
 import os
 from pathlib import Path
 import subprocess
 import time
 
-p = subprocess.Popen(["build/goosetune"], env=dict(os.environ, MYGOOSE_HIDDEN="1"))
+p = subprocess.Popen(["build/goosetune"])
 try:
     time.sleep(2)
     if p.poll() is not None:
-        raise SystemExit("Cannot measure idle CPU without a working X display")
+        raise SystemExit("Cannot measure idle CPU without a working display")
     proc = Path("/proc") / str(p.pid)
     children = (proc / f"task/{p.pid}/children").read_text().split()
     processes = [proc, *(Path("/proc") / pid for pid in children)]

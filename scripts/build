@@ -1,11 +1,9 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
-: "${MYGOOSE_DIR:=$HOME/mygoose}"
-test -f "$MYGOOSE_DIR/apps/monitor/monitor.goose" || { echo 'Set MYGOOSE_DIR to the MyGoose source checkout' >&2; exit 1; }
+# A source archive from scripts/dist carries vendored crates and builds offline.
+cargo build --release --locked --manifest-path app/Cargo.toml
 mkdir -p build
-scripts/toolkit "$MYGOOSE_DIR"
-export GOOSE_HOME="${GOOSE_HOME:-$PWD/build/cache}"
-goose build src/main.goose --offline -o build/goosetune
+install -m755 app/target/release/goosetune build/goosetune
 install -m755 tools/goosetune-* build/
 cp helper/goosetune_devices.py build/

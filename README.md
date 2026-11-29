@@ -4,7 +4,7 @@
 
 <p align="center">A native Linux performance monitor with CPU governor controls you can undo.</p>
 
-GooseTune shows what your machine is doing and lets you change CPU governors, kernel settings and device attributes for a while, then put them back. Version 0.1.0 is a development build. It runs on Void Linux x86-64 under X11. MyGoose draws with X11, so a Wayland session needs XWayland.
+GooseTune shows what your machine is doing and lets you change CPU governors, kernel settings and device attributes for a while, then put them back. Version 0.1.0 is a development build. It runs on Void Linux x86-64 under Wayland or X11. The interface uses GPUI, which draws with Vulkan.
 
 - [Build and run](#build-and-run)
 - [Pages](#pages)
@@ -20,24 +20,22 @@ GooseTune shows what your machine is doing and lets you change CPU governors, ke
 
 ## Build and run
 
-You need Goose Lang v2026.4 (the compiler from aardappel/goose), a C compiler, CMake, pkg-config, and development headers for X11, Pango and Cairo. The build links MyGoose and its activity-monitor components.
+You need Rust 1.88 or later with Cargo, pkg-config, a Vulkan driver, and development headers for xcb, xkbcommon, FreeType, Fontconfig and Wayland. The Rust crate lives in `app/`.
 
 ```sh
-git clone https://github.com/akeit0/mygoose "$HOME/mygoose"
-git -C "$HOME/mygoose" checkout 1a2e0c858ce6e5634b6f2c33733d134f00ebd00a
 make
 ./build/goosetune
 make test
 ```
 
-Set `MYGOOSE_DIR` to point at another MyGoose checkout. The build reads local source and an offline Goose package cache. Start `./goosetune` from the checkout or run the binary in `build/`.
+The first build downloads crates from crates.io. Start `./goosetune` from the checkout or run the binary in `build/`.
 
 ## Pages
 
 | Page | What it shows |
 |---|---|
 | Overview, Processor, Memory, Storage, Network | Sampled counters with bounded histories. Overview samples the first DRM adapter. |
-| Processes | Search, sort and inspect. The upstream sampler handles up to 4,096 processes and 128 logical CPUs. |
+| Processes | Search, sort and inspect. The sampler handles up to 4,096 processes and 128 logical CPUs. |
 | Sensors, Graphics, Interfaces, Block devices, Kernel | Searchable snapshots of discovered attributes. Press refresh to update them. |
 | Diagnostics | Kernel pressure averages. |
 | Services | Status from systemd or OpenRC, through a bounded external command. Runit status is not supported. |
@@ -66,7 +64,7 @@ The GUI refuses to run as root. On the Governor page, you confirm before GooseTu
 
 The helper serializes transactions with `flock` and writes its journal atomically to `/var/lib/goosetune/history.json`. Restore works until the next reboot. If something outside GooseTune changed a governor in the meantime, restore stops and leaves the journal for you to inspect.
 
-Process actions come from MyGoose. They run with your own permissions and stay out of the governor journal.
+Process actions run with your own permissions and stay out of the governor journal.
 
 On NixOS the helper declines imperative governor writes. Set a declarative option such as `powerManagement.cpuFreqGovernor = "powersave";` when every target policy supports that governor. The flake installs the desktop monitor.
 
@@ -135,34 +133,25 @@ goosetune-settings export NEW_FILE
 goosetune-settings import FILE
 ```
 
-The System theme reads `GTK_THEME` or `COLORFGBG` at launch and falls back to dark. Some upstream charts and cards keep a fixed dark style. Diagnostic logging is off until you turn it on, and its size is bounded.
+The System theme reads `GTK_THEME` or `COLORFGBG` at launch and falls back to dark. Diagnostic logging is off until you turn it on, and its size is bounded.
 
 ## Tests and measurements
 
-`scripts/test` runs fixture-backed transaction and preference tests and renders all 23 pages headless. The tests never change host tuning.
+`scripts/test` runs the Rust unit tests (`cargo test` in `app/`) and the fixture-backed helper and profile tests. The tests never change host tuning.
 
-`scripts/measure` reports idle CPU and RSS from an X11 session. Results from one development host:
-
-| Measurement | Result |
-|---|---|
-| Hidden X11 window, 10 s, sampler included | 0.80% of one core |
-| Proportional memory, both processes | 20,154 KiB |
-| GUI RSS / sampler RSS (shared pages included) | 30,752 KiB / 3,616 KiB |
-| Headless launch, dashboard image dump, exit | 49.2 ms, 19,488 KiB peak RSS |
-
-Expect different numbers on your machine.
+`scripts/measure` opens the window and reports idle CPU and memory over ten seconds. The GPUI build has not been measured yet.
 
 ## Packaging
 
-`scripts/dist` builds a source archive with the pinned MyGoose tree from local Git objects. Draft recipes for Arch, Void, Debian and Fedora expect the Goose compiler on `PATH`. The Nix flake builds the compiler from source.
+`scripts/dist` builds a source archive with every crate vendored, so recipes build offline. Draft recipes for Arch, Void, Debian and Fedora expect Cargo on `PATH`. The Nix flake uses `rustPlatform` and the committed `Cargo.lock`.
 
 On Void, `scripts/package-void` builds a native XBPS archive from a staged install. The maintainer built and indexed that archive on the development host. The xbps-src template and the other recipes still need their own build runs.
 
 ## Status
 
-Tested on Void: the make build, staged install and headless tests. Not certified yet: distribution package builds, other architectures, native Wayland, and root authorization on an installed desktop.
+Tested on Void: the Cargo build, unit tests, and the window under a Wayland session. Not certified yet: distribution package builds, other architectures, X11 sessions, and root authorization on an installed desktop.
 
-Still to do: full desktop theme integration, priority changes for any running process, better workload recommendations, more GPU providers and a full accessibility review. [TODO.md](TODO.md) tracks the details.
+Still to do: full desktop theme integration, screen reader support (GPUI exposes no accessibility tree yet), priority changes for any running process, better workload recommendations, more GPU providers and a full accessibility review. [TODO.md](TODO.md) tracks the details.
 
 ## License
 
